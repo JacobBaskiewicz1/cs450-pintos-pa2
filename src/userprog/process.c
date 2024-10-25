@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "devices/timer.h"
 #include "userprog/gdt.h"
 #include "userprog/pagedir.h"
 #include "userprog/tss.h"
@@ -19,14 +20,14 @@
 #include "threads/vaddr.h"
 
 static thread_func start_process NO_RETURN;
-static bool load (const char *cmdline, void (**eip) (void), void **esp);
+static bool load (int argc, char** argv, void (**eip) (void), void **esp);
 
 /* Starts a new thread running a user program loaded from
    FILENAME.  The new thread may be scheduled (and may even exit)
    before process_execute() returns.  Returns the new process's
    thread id, or TID_ERROR if the thread cannot be created. */
 tid_t
-process_execute (const char *file_name) 
+process_execute (const char *cmd) 
 {
   char *fn_copy;
   tid_t tid;
@@ -36,10 +37,10 @@ process_execute (const char *file_name)
   fn_copy = palloc_get_page (0);
   if (fn_copy == NULL)
     return TID_ERROR;
-  strlcpy (fn_copy, file_name, PGSIZE);
+  strlcpy (fn_copy, cmd, PGSIZE);
 
   /* Create a new thread to execute FILE_NAME. */
-  tid = thread_create (file_name, PRI_DEFAULT, start_process, fn_copy);
+  tid = thread_create (cmd, PRI_DEFAULT, start_process, fn_copy);
   if (tid == TID_ERROR)
     palloc_free_page (fn_copy); 
   return tid;
@@ -48,21 +49,31 @@ process_execute (const char *file_name)
 /* A thread function that loads a user process and starts it
    running. */
 static void
-start_process (void *file_name_)
+start_process (void *cmd_)
 {
-  char *file_name = file_name_;
+  char *cmd = cmd_;
   struct intr_frame if_;
   bool success;
+  char* tokens[32];
+  char* save_ptr;
+  char* token;
+  int i;
+
+  // split command into seperate tokens
+  for (token = strtok_r (cmd, " ", &save_ptr), i = 0; token != NULL && i < 32;
+       token = strtok_r (NULL, " ", &save_ptr), i++)
+     tokens[i] = token;
 
   /* Initialize interrupt frame and load executable. */
   memset (&if_, 0, sizeof if_);
   if_.gs = if_.fs = if_.es = if_.ds = if_.ss = SEL_UDSEG;
   if_.cs = SEL_UCSEG;
   if_.eflags = FLAG_IF | FLAG_MBS;
-  success = load (file_name, &if_.eip, &if_.esp);
+  success = load (i, tokens, &if_.eip, &if_.esp); // run load with the split tokens
+
 
   /* If load failed, quit. */
-  palloc_free_page (file_name);
+  palloc_free_page (cmd);
   if (!success) 
     thread_exit ();
 
@@ -88,6 +99,7 @@ start_process (void *file_name_)
 int
 process_wait (tid_t child_tid UNUSED) 
 {
+  timer_sleep(5* TIMER_FREQ);
   return -1;
 }
 
@@ -206,14 +218,18 @@ static bool load_segment (struct file *file, off_t ofs, uint8_t *upage,
    and its initial stack pointer into *ESP.
    Returns true if successful, false otherwise. */
 bool
-load (const char *file_name, void (**eip) (void), void **esp) 
+load (int argc, char **argv, void (**eip) (void), void **esp) 
 {
+  const char* file_name = argv[0]; // set filename equal to the first argument
   struct thread *t = thread_current ();
   struct Elf32_Ehdr ehdr;
   struct file *file = NULL;
   off_t file_ofs;
   bool success = false;
   int i;
+  int* iesp;
+  void** pesp;
+  char* process_tokens[32];
 
   /* Allocate and activate page directory. */
   t->pagedir = pagedir_create ();
@@ -305,6 +321,46 @@ load (const char *file_name, void (**eip) (void), void **esp)
   if (!setup_stack (esp))
     goto done;
 
+  // Pushes tokens to stack (saves a pointer to each token)
+  for (int i = argc-1; i >= 0; i--)
+  {
+    int token_length = strlen(argv[i]);
+    *esp -= token_length + 1;
+    process_tokens[i] = *esp;
+    strlcpy((char*) *esp, argv[i], token_length+1);
+  }
+  
+  // set esp to a multiple of 4 to align to word size
+  *esp -= (uintptr_t) *esp % (uintptr_t) 4;
+  
+  // push argv null terminator
+  *esp -= 4;
+  pesp = *esp;
+  *pesp = NULL;
+
+  // push rest of argv (the pointers to the tokens previously saved)
+  for (int i = argc-1; i >= 0; i--)
+  {
+    *esp -= 4;
+    pesp = *esp;
+    *pesp = process_tokens[i];
+  }
+
+  // push pointer to argv as the argv arg to _start
+  *esp -= 4;
+  pesp = *esp;
+  *pesp = *esp + 4;
+
+  // push argc as the argc arg to _start
+  *esp -= 4;
+  iesp = *esp;
+  *iesp = argc;
+
+  // push fake return address 0x0 
+  *esp -= 4;
+  pesp = *esp;
+  *pesp = NULL;
+
   /* Start address. */
   *eip = (void (*) (void)) ehdr.e_entry;
 
@@ -312,6 +368,9 @@ load (const char *file_name, void (**eip) (void), void **esp)
 
  done:
   /* We arrive here whether the load is successful or not. */
+
+  // hex_dump((uintptr_t)*esp, *esp, PHYS_BASE - *esp, true);
+  
   file_close (file);
   return success;
 }
