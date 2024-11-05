@@ -22,6 +22,12 @@
 static thread_func start_process NO_RETURN;
 static bool load (int argc, char** argv, void (**eip) (void), void **esp);
 
+struct process_start_info {
+  int count;
+  char* tokens[32];
+  char data[];
+};
+
 /* Starts a new thread running a user program loaded from
    FILENAME.  The new thread may be scheduled (and may even exit)
    before process_execute() returns.  Returns the new process's
@@ -29,18 +35,26 @@ static bool load (int argc, char** argv, void (**eip) (void), void **esp);
 tid_t
 process_execute (const char *cmd) 
 {
-  char *fn_copy;
+  struct process_start_info* fn_copy;
   tid_t tid;
+  char* save_ptr;
+  char* token;
 
   /* Make a copy of FILE_NAME.
      Otherwise there's a race between the caller and load(). */
   fn_copy = palloc_get_page (0);
   if (fn_copy == NULL)
     return TID_ERROR;
-  strlcpy (fn_copy, cmd, PGSIZE);
+  strlcpy (fn_copy->data, cmd, PGSIZE-sizeof(struct process_start_info));
+
+  // split command into seperate tokens
+  for (token = strtok_r (fn_copy->data, " ", &save_ptr), fn_copy->count = 0;
+       token != NULL && fn_copy->count < 32;
+       token = strtok_r (NULL, " ", &save_ptr), fn_copy->count++)
+     fn_copy->tokens[fn_copy->count] = token;
 
   /* Create a new thread to execute FILE_NAME. */
-  tid = thread_create (cmd, PRI_DEFAULT, start_process, fn_copy);
+  tid = thread_create (fn_copy->tokens[0], PRI_DEFAULT, start_process, fn_copy);
   if (tid == TID_ERROR)
     palloc_free_page (fn_copy); 
   return tid;
@@ -51,25 +65,20 @@ process_execute (const char *cmd)
 static void
 start_process (void *cmd_)
 {
-  char *cmd = cmd_;
+  struct process_start_info* cmd = cmd_;
   struct intr_frame if_;
   bool success;
-  char* tokens[32];
-  char* save_ptr;
-  char* token;
-  int i;
 
-  // split command into seperate tokens
-  for (token = strtok_r (cmd, " ", &save_ptr), i = 0; token != NULL && i < 32;
-       token = strtok_r (NULL, " ", &save_ptr), i++)
-     tokens[i] = token;
+  struct thread* cur = thread_current();
+  cur->exit_status = -1;
+
 
   /* Initialize interrupt frame and load executable. */
   memset (&if_, 0, sizeof if_);
   if_.gs = if_.fs = if_.es = if_.ds = if_.ss = SEL_UDSEG;
   if_.cs = SEL_UCSEG;
   if_.eflags = FLAG_IF | FLAG_MBS;
-  success = load (i, tokens, &if_.eip, &if_.esp); // run load with the split tokens
+  success = load (cmd->count, cmd->tokens, &if_.eip, &if_.esp); // run load with the split tokens
 
 
   /* If load failed, quit. */
@@ -99,7 +108,7 @@ start_process (void *cmd_)
 int
 process_wait (tid_t child_tid UNUSED) 
 {
-  timer_sleep(5* TIMER_FREQ);
+  timer_sleep(1* TIMER_FREQ);
   return -1;
 }
 
@@ -125,6 +134,8 @@ process_exit (void)
       cur->pagedir = NULL;
       pagedir_activate (NULL);
       pagedir_destroy (pd);
+      // process exit text
+      printf("%s: exit(%d)\n", cur->name, cur->exit_status);
     }
 }
 
