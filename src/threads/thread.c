@@ -4,6 +4,7 @@
 #include <random.h>
 #include <stdio.h>
 #include <string.h>
+#include "list.h"
 #include "threads/flags.h"
 #include "threads/interrupt.h"
 #include "threads/intr-stubs.h"
@@ -462,6 +463,13 @@ init_thread (struct thread *t, const char *name, int priority)
   strlcpy (t->name, name, sizeof t->name);
   t->stack = (uint8_t *) t + PGSIZE;
   t->priority = priority;
+
+#ifdef USERPROG
+  list_init(&t->children);
+  sema_init(&t->exited, 0);
+  sema_init(&t->reap, 0);
+#endif
+
   t->magic = THREAD_MAGIC;
 
   old_level = intr_disable ();

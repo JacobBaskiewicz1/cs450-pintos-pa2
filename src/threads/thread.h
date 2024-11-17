@@ -1,6 +1,7 @@
 #ifndef THREADS_THREAD_H
 #define THREADS_THREAD_H
 
+#include "threads/synch.h"
 #include <debug.h>
 #include <list.h>
 #include <stdint.h>
@@ -97,6 +98,13 @@ struct thread
     /* Owned by userprog/process.c. */
     uint32_t *pagedir;                  /* Page directory. */
     int exit_status;
+
+    struct semaphore reap;              /* Signaled on reap by parent */
+    struct semaphore exited;            /* Signaled by proc when exiting */
+
+    struct list children;
+    struct list_elem child_elem;
+
 #endif
 
     /* Owned by thread.c. */

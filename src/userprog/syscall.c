@@ -28,7 +28,7 @@ syscall_write(int fd, const void *buffer USER, unsigned size)
 }
 
 static void
-syscall_exit(int status)
+syscall_exit (int status)
 {
   struct thread* cur = thread_current();
   cur->exit_status = status;
@@ -36,9 +36,15 @@ syscall_exit(int status)
 }
 
 static pid_t
-syscall_exec(const char *cmd_line USER)
+syscall_exec (const char *cmd_line USER)
 {
   return process_execute(cmd_line);
+}
+
+static int
+syscall_wait (pid_t pid)
+{
+  return process_wait(pid);
 }
 
 static void
@@ -59,6 +65,9 @@ syscall_handler (struct intr_frame *f)
     break;
   case SYS_EXEC:
     f->eax = syscall_exec(GETARG(4, const char*));
+    break;
+  case SYS_WAIT:
+    f->eax = syscall_wait(GETARG(4, int));
     break;
   default:
     printf ("unhandled system call!\n");

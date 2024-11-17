@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "devices/timer.h"
+#include "list.h"
 #include "userprog/gdt.h"
 #include "userprog/pagedir.h"
 #include "userprog/tss.h"
@@ -29,6 +30,7 @@ struct process_start_info {
   int count;
   char* tokens[32];
   char* fn_copy;
+  struct thread* child;
 };
 
 /* Starts a new thread running a user program loaded from
@@ -64,6 +66,8 @@ process_execute (const char *cmd)
     sema_down(&start_info.sema);
     if (!start_info.success)
       tid = TID_ERROR;
+    else
+      list_push_back(&thread_current()->children, &start_info.child->child_elem);
   }
 
   palloc_free_page (start_info.fn_copy); 
@@ -93,6 +97,8 @@ start_process (void *cmd_)
 
   /* If load failed, quit. */
   cmd->success = success;
+  if (success)
+    cmd->child = cur;
   sema_up(&cmd->sema);
   if (!success) 
     thread_exit ();
@@ -117,9 +123,23 @@ start_process (void *cmd_)
    This function will be implemented in problem 2-2.  For now, it
    does nothing. */
 int
-process_wait (tid_t child_tid UNUSED) 
+process_wait (tid_t child_tid) 
 {
-  timer_sleep(1* TIMER_FREQ);
+  struct list_elem* e;
+  struct thread* cur = thread_current();
+  int result = -1;
+  for (e = list_begin (&cur->children); e != list_end (&cur->children);
+      e = list_next (e))
+  {
+    struct thread* child = list_entry(e, struct thread, child_elem);
+    if (child->tid == child_tid) {
+      sema_down(&child->exited);
+      result = child->exit_status;
+      list_remove(e);
+      sema_up(&child->reap);
+      return result;
+    }
+  }
   return -1;
 }
 
@@ -129,6 +149,7 @@ process_exit (void)
 {
   struct thread *cur = thread_current ();
   uint32_t *pd;
+  struct list_elem* e;
 
   /* Destroy the current process's page directory and switch back
      to the kernel-only page directory. */
@@ -147,6 +168,15 @@ process_exit (void)
       pagedir_destroy (pd);
       // process exit text
       printf("%s: exit(%d)\n", cur->name, cur->exit_status);
+
+      for (e = list_begin (&cur->children); e != list_end (&cur->children);
+           e = list_next (e))
+      {
+        sema_up(&list_entry(e, struct thread, child_elem)->reap);
+      }
+
+      sema_up(&cur->exited);
+      sema_down(&cur->reap);
     }
 }
 
