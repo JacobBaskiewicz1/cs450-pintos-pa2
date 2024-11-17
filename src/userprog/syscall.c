@@ -3,6 +3,8 @@
 #include <syscall-nr.h>
 #include "threads/interrupt.h"
 #include "threads/thread.h"
+#include "user/syscall.h"
+#include "userprog/process.h"
 
 #define USER
 #define GETARG(off, t) *(t*)(((char*) f->esp)+off)
@@ -33,6 +35,12 @@ syscall_exit(int status)
   thread_exit ();
 }
 
+static pid_t
+syscall_exec(const char *cmd_line USER)
+{
+  return process_execute(cmd_line);
+}
+
 static void
 syscall_handler (struct intr_frame *f) 
 {
@@ -48,6 +56,9 @@ syscall_handler (struct intr_frame *f)
     break;
   case SYS_EXIT:
     syscall_exit(GETARG(4, int));
+    break;
+  case SYS_EXEC:
+    f->eax = syscall_exec(GETARG(4, const char*));
     break;
   default:
     printf ("unhandled system call!\n");

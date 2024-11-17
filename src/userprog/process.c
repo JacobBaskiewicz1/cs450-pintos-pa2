@@ -18,45 +18,55 @@
 #include "threads/palloc.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
+#include "threads/synch.h"
 
 static thread_func start_process NO_RETURN;
 static bool load (int argc, char** argv, void (**eip) (void), void **esp);
 
 struct process_start_info {
+  struct semaphore sema;
+  bool success;
   int count;
   char* tokens[32];
-  char data[];
+  char* fn_copy;
 };
 
 /* Starts a new thread running a user program loaded from
-   FILENAME.  The new thread may be scheduled (and may even exit)
-   before process_execute() returns.  Returns the new process's
-   thread id, or TID_ERROR if the thread cannot be created. */
+   FILENAME.  Returns the new process's thread id, or TID_ERROR
+   if the thread cannot be created. */
 tid_t
 process_execute (const char *cmd) 
 {
-  struct process_start_info* fn_copy;
+  struct process_start_info start_info;
   tid_t tid;
   char* save_ptr;
   char* token;
 
+  sema_init(&start_info.sema, 0);
+
   /* Make a copy of FILE_NAME.
-     Otherwise there's a race between the caller and load(). */
-  fn_copy = palloc_get_page (0);
-  if (fn_copy == NULL)
+     strtok_r modifies the string. */
+  start_info.fn_copy = palloc_get_page (0);
+  if (start_info.fn_copy == NULL)
     return TID_ERROR;
-  strlcpy (fn_copy->data, cmd, PGSIZE-sizeof(struct process_start_info));
+  strlcpy (start_info.fn_copy, cmd, PGSIZE);
 
   // split command into seperate tokens
-  for (token = strtok_r (fn_copy->data, " ", &save_ptr), fn_copy->count = 0;
-       token != NULL && fn_copy->count < 32;
-       token = strtok_r (NULL, " ", &save_ptr), fn_copy->count++)
-     fn_copy->tokens[fn_copy->count] = token;
+  for (token = strtok_r (start_info.fn_copy, " ", &save_ptr), start_info.count = 0;
+       token != NULL && start_info.count < 32;
+       token = strtok_r (NULL, " ", &save_ptr), start_info.count++)
+     start_info.tokens[start_info.count] = token;
 
   /* Create a new thread to execute FILE_NAME. */
-  tid = thread_create (fn_copy->tokens[0], PRI_DEFAULT, start_process, fn_copy);
-  if (tid == TID_ERROR)
-    palloc_free_page (fn_copy); 
+  tid = thread_create (start_info.tokens[0], PRI_DEFAULT, start_process, &start_info);
+
+  if (tid != TID_ERROR) {
+    sema_down(&start_info.sema);
+    if (!start_info.success)
+      tid = TID_ERROR;
+  }
+
+  palloc_free_page (start_info.fn_copy); 
   return tid;
 }
 
@@ -82,7 +92,8 @@ start_process (void *cmd_)
 
 
   /* If load failed, quit. */
-  palloc_free_page (cmd);
+  cmd->success = success;
+  sema_up(&cmd->sema);
   if (!success) 
     thread_exit ();
 
