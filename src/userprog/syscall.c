@@ -5,6 +5,7 @@
 #include "threads/thread.h"
 #include "user/syscall.h"
 #include "userprog/process.h"
+#include "devices/shutdown.h"
 
 #define USER
 #define GETARG(off, t) *(t*)(((char*) f->esp)+off)
@@ -15,6 +16,12 @@ void
 syscall_init (void) 
 {
   intr_register_int (0x30, 3, INTR_ON, syscall_handler, "syscall");
+}
+
+static void
+syscall_halt (void)
+{
+  shutdown_power_off ();
 }
 
 static int
@@ -52,6 +59,9 @@ syscall_handler (struct intr_frame *f)
 {
   int num = *(int*)f->esp;
   switch (num) {
+  case SYS_HALT:
+    syscall_halt();
+    break;
   case SYS_WRITE:
     // esp+4 : fd
     // esp+8 : buffer
