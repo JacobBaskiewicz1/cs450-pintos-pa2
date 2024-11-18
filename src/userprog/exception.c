@@ -1,6 +1,8 @@
 #include "userprog/exception.h"
 #include <inttypes.h>
 #include <stdio.h>
+#include "threads/loader.h"
+#include "threads/vaddr.h"
 #include "userprog/gdt.h"
 #include "threads/interrupt.h"
 #include "threads/thread.h"
@@ -142,6 +144,13 @@ page_fault (struct intr_frame *f)
 
   /* Count page faults. */
   page_fault_cnt++;
+
+  if (f->cs == SEL_KCSEG && fault_addr < PHYS_BASE) {
+    /* kernel <-> user copy */
+    f->eip = (void (*)(void)) f->eax;
+    f->eax = 0xffffffff;
+    return;
+  }
 
   /* Determine cause. */
   not_present = (f->error_code & PF_P) == 0;
