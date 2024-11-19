@@ -25,7 +25,7 @@ static int
 get_user (const uint8_t *uaddr USER)
 {
   int result;
-  if ((void*) uaddr >= PHYS_BASE) return -1;
+  // if ((void*) uaddr >= PHYS_BASE) return -1;
   asm ("movl $1f, %0; movzbl %1, %0; 1:"
        : "=&a" (result) : "m" (*uaddr));
   return result;
@@ -48,6 +48,9 @@ get_user_buf (uint8_t *dest, const uint8_t *uaddr USER, size_t len)
 {
   size_t i = 0;
   int b;
+  if ((void*) uaddr > PHYS_BASE
+      || len > (uintptr_t) PHYS_BASE - (uintptr_t) uaddr)
+      return false;
   for (; i < len; i++) {
     b = get_user(uaddr+i);
     if (b == -1)
