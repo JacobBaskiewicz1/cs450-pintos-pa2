@@ -123,7 +123,8 @@ syscall_exec (const char *cmd_line USER)
   if (cmd_line_copy != NULL
       && get_user_str(cmd_line_copy, cmd_line, PGSIZE))
     pid = process_execute(cmd_line_copy);
-  palloc_free_page(cmd_line_copy);
+  if (cmd_line_copy != NULL)
+    palloc_free_page(cmd_line_copy);
   return pid;
 }
 
