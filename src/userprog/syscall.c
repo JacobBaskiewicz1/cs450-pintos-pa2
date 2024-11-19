@@ -2,7 +2,14 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <syscall-nr.h>
+#include "filesys/directory.h"
+#include "filesys/file.h"
+#include "filesys/filesys.h"
+#include "filesys/inode.h"
+#include "list.h"
+#include "stdbool.h"
 #include "stddef.h"
+#include "stdio.h"
 #include "threads/interrupt.h"
 #include "threads/palloc.h"
 #include "threads/thread.h"
@@ -80,10 +87,25 @@ get_user_str (char *dest, const char *uaddr USER, size_t len)
     if (b == 0)
       return true;
   }
-  return false;
+  return true;
 }
 
 static void syscall_handler (struct intr_frame *);
+
+static struct file*
+get_file_from_fd(int fd)
+{
+  struct thread* cur = thread_current();
+  struct list_elem* e;
+  for (e = list_begin (&cur->files); e != list_end (&cur->files);
+        e = list_next (e))
+  {
+    struct file* file = list_entry(e, struct file, elem);
+    if (file->fd == fd)
+      return file;
+  }
+  return NULL;
+}
 
 void
 syscall_init (void) 
@@ -100,6 +122,23 @@ syscall_halt (void)
 static int
 syscall_write(int fd, const void *buffer USER, unsigned size)
 {
+  char buf[64];
+  unsigned written;
+  while (size > 64) {
+    if (!get_user_buf((uint8_t*) buf, buffer, 64))
+      thread_exit();
+
+    if (fd == STDOUT_FILENO) {
+      putbuf(buf, 64);
+    } else {
+      struct file *file = get_file_from_fd(fd);
+      int bytes_written = file_write(file, buffer, size);
+      //return bytes_written?
+    }
+
+    written += 64;
+    size -= 64;
+  }
   if (fd != STDOUT_FILENO)
     return -1;
   
@@ -121,8 +160,10 @@ syscall_exec (const char *cmd_line USER)
   char* cmd_line_copy = palloc_get_page(0);
   pid_t pid = -1;
   if (cmd_line_copy != NULL
-      && get_user_str(cmd_line_copy, cmd_line, PGSIZE))
+      && get_user_str(cmd_line_copy, cmd_line, PGSIZE)) {
+    cmd_line_copy[PGSIZE-1] = '\0';
     pid = process_execute(cmd_line_copy);
+  }
   if (cmd_line_copy != NULL)
     palloc_free_page(cmd_line_copy);
   return pid;
@@ -132,6 +173,116 @@ static int
 syscall_wait (pid_t pid)
 {
   return process_wait(pid);
+}
+
+static int
+syscall_open (const char* filename_user USER)
+{
+  struct thread* cur = thread_current();
+  char filename[NAME_MAX+1];
+  struct file* fileCur;
+  if (!get_user_str(filename, filename_user, sizeof(filename))) {
+    thread_exit();
+    NOT_REACHED()
+  }
+  if (filename[NAME_MAX] != '\0')
+    return -1;
+  lock_acquire(&fs_lock);
+  fileCur = filesys_open(filename);
+  lock_release(&fs_lock);
+  if (fileCur == NULL)
+    return -1;
+  fileCur->fd = cur->next_fd++;
+  if (cur != NULL) {
+    list_push_back(&cur->files, &fileCur->elem);
+  }
+  return fileCur->fd;
+}
+
+static bool
+syscall_create(const char* filename_user USER, unsigned initial_size)
+{
+  char filename[NAME_MAX+1];
+  bool result;
+  if (!get_user_str(filename, filename_user, sizeof(filename)))
+    thread_exit();
+  if (filename[NAME_MAX] != '\0')
+    return false;
+  lock_acquire(&fs_lock);
+  result = filesys_create(filename, initial_size);
+  lock_release(&fs_lock);
+  return result;
+}
+
+static bool
+syscall_remove(const char *filename_user USER)
+{
+  char filename[NAME_MAX+1];
+  bool result;
+  if (!get_user_str(filename, filename_user, sizeof(filename)))
+    thread_exit();
+  if (filename[NAME_MAX] != '\0')
+    return false;
+  lock_acquire(&fs_lock);
+  result = filesys_remove(filename);
+  lock_release(&fs_lock);
+  return result;
+}
+
+static int
+syscall_filesize(int fd)
+{
+  struct file* file = get_file_from_fd(fd);
+  int result;
+  if (file == NULL)
+    thread_exit();
+  lock_acquire(&fs_lock);
+  result = file_length(file);
+  lock_release(&fs_lock);
+  return result;
+}
+
+static void
+syscall_close(int fd)
+{
+  struct file* file = get_file_from_fd(fd);
+  if (file == NULL)
+    thread_exit();
+  list_remove(&file->elem);
+  lock_acquire(&fs_lock);
+  file_close(file);
+  lock_release(&fs_lock);
+}
+
+static int
+syscall_read(int fd, void *buffer USER, unsigned size)
+{
+  struct file *fileCur = get_file_from_fd(fd);
+  return file_read(fileCur, buffer, size); // def not right
+}
+
+static void
+syscall_seek(int fd, unsigned pos)
+{
+  struct file* file = get_file_from_fd(fd);
+  if (file == NULL)
+    thread_exit();
+  lock_acquire(&fs_lock);
+  file_seek(file, pos);
+  lock_release(&fs_lock);
+}
+
+static unsigned
+syscall_tell(int fd)
+{
+  struct file* file = get_file_from_fd(fd);
+  unsigned result;
+  if (file == NULL)
+    thread_exit();
+  lock_acquire(&fs_lock);
+  result = file_tell(file);
+  lock_release(&fs_lock);
+  return result;
 }
 
 static void
@@ -158,6 +309,32 @@ syscall_handler (struct intr_frame *f)
     break;
   case SYS_WAIT:
     f->eax = syscall_wait(GETARG(4, int));
+    break;
+  case SYS_OPEN:
+    f->eax = syscall_open(GETARG(4, const char*));
+    break;
+  case SYS_FILESIZE:
+    f->eax = syscall_filesize(GETARG(4, int));
+    break;
+  case SYS_CREATE:               // fd                   // size
+    f->eax = syscall_create(GETARG(4, const char*), GETARG(8, unsigned int));
+    break;
+  case SYS_CLOSE:
+    syscall_close(GETARG(4, int));
+    break;
+  case SYS_SEEK:
+    syscall_seek(GETARG(4, int), GETARG(8, unsigned));
+    break;
+  case SYS_TELL:
+    f->eax = syscall_tell(GETARG(4, int));
+    break;
+  case SYS_REMOVE:
+    f->eax = syscall_remove(GETARG(4, const char*));
+    break;
+  case SYS_READ:
+    f->eax = syscall_read(GETARG(4, int), 
+                          GETARG(8, void *), 
+                          GETARG(12, unsigned int));
     break;
   default:
     printf ("unhandled system call!\n");

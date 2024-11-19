@@ -105,6 +105,9 @@ struct thread
     struct list children;
     struct list_elem child_elem;
 
+    struct list files;
+    int next_fd;
+
 #endif
 
     /* Owned by thread.c. */
@@ -115,6 +118,7 @@ struct thread
    If true, use multi-level feedback queue scheduler.
    Controlled by kernel command-line option "-o mlfqs". */
 extern bool thread_mlfqs;
+extern struct lock fs_lock;
 
 void thread_init (void);
 void thread_start (void);

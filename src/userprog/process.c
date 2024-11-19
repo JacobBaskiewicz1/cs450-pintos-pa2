@@ -169,6 +169,15 @@ process_exit (void)
       // process exit text
       printf("%s: exit(%d)\n", cur->name, cur->exit_status);
 
+      lock_acquire(&fs_lock);
+      for (e = list_begin (&cur->files); e != list_end (&cur->files);)
+      {
+        struct file* file = list_entry(e, struct file, elem);
+        e = list_next(e);
+        file_close(file);
+      }
+      lock_release(&fs_lock);
+
       for (e = list_begin (&cur->children); e != list_end (&cur->children);
            e = list_next (e))
       {

@@ -21,6 +21,8 @@
    of thread.h for details. */
 #define THREAD_MAGIC 0xcd6abf4b
 
+struct lock fs_lock;
+
 /* List of processes in THREAD_READY state, that is, processes
    that are ready to run but not actually running. */
 static struct list ready_list;
@@ -93,6 +95,8 @@ thread_init (void)
   lock_init (&tid_lock);
   list_init (&ready_list);
   list_init (&all_list);
+
+  lock_init(&fs_lock);
 
   /* Set up a thread structure for the running thread. */
   initial_thread = running_thread ();
@@ -468,6 +472,8 @@ init_thread (struct thread *t, const char *name, int priority)
   list_init(&t->children);
   sema_init(&t->exited, 0);
   sema_init(&t->reap, 0);
+  list_init(&t->files);
+  t->next_fd = 2;
 #endif
 
   t->magic = THREAD_MAGIC;
