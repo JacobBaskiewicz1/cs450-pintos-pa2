@@ -4,6 +4,7 @@
 #include <syscall-nr.h>
 #include "stddef.h"
 #include "threads/interrupt.h"
+#include "threads/palloc.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
 #include "user/syscall.h"
@@ -50,7 +51,7 @@ get_user_buf (uint8_t *dest, const uint8_t *uaddr USER, size_t len)
   int b;
   if ((void*) uaddr > PHYS_BASE
       || len > (uintptr_t) PHYS_BASE - (uintptr_t) uaddr)
-      return false;
+    return false;
   for (; i < len; i++) {
     b = get_user(uaddr+i);
     if (b == -1)
@@ -59,6 +60,27 @@ get_user_buf (uint8_t *dest, const uint8_t *uaddr USER, size_t len)
       dest[i] = (uint8_t) b;
   }
   return true;
+}
+
+static bool
+get_user_str (char *dest, const char *uaddr USER, size_t len)
+{
+  size_t i = 0;
+  int b;
+  if ((void*) uaddr > PHYS_BASE)
+    return false;
+  if (len > (uintptr_t) PHYS_BASE - (uintptr_t) uaddr)
+    len = (uintptr_t) PHYS_BASE - (uintptr_t) uaddr;
+  for (; i < len; i++) {
+    b = get_user((uint8_t*) uaddr+i);
+    if (b == -1)
+      return false;
+    else
+      dest[i] = (char) b;
+    if (b == 0)
+      return true;
+  }
+  return false;
 }
 
 static void syscall_handler (struct intr_frame *);
@@ -96,7 +118,13 @@ syscall_exit (int status)
 static pid_t
 syscall_exec (const char *cmd_line USER)
 {
-  return process_execute(cmd_line);
+  char* cmd_line_copy = palloc_get_page(0);
+  pid_t pid = -1;
+  if (cmd_line_copy != NULL
+      && get_user_str(cmd_line_copy, cmd_line, PGSIZE))
+    pid = process_execute(cmd_line_copy);
+  palloc_free_page(cmd_line_copy);
+  return pid;
 }
 
 static int
