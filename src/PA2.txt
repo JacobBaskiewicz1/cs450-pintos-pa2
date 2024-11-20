@@ -1,0 +1,275 @@
+             +--------------------------+
+             |          CS 450          |
+             | PROJECT 2: USER PROGRAMS |
+             |     DESIGN DOCUMENT      |
+             +--------------------------+
+
+---- GROUP ----
+
+>> Fill in the names and email addresses of your group members.
+
+Jacob Baskiewicz <jbaskiewicz@hawk.iit.edu>
+Magnus Mikhail <mmikhail3@hawk.iit.edu>
+James Sallenback <jsallenback@hawk.iit.edu>
+
+---- PRELIMINARIES ----
+
+>> If you have any preliminary comments on your submission, notes for the
+>> TAs, or extra credit, please give them here.
+
+>> Please cite any offline or online sources you consulted while
+>> preparing your submission, other than the Pintos documentation, course
+>> text, lecture notes, and course staff.
+
+               ARGUMENT PASSING
+               ================
+
+---- DATA STRUCTURES ----
+
+>> A1: Copy here the declaration of each new or changed `struct' or
+>> `struct' member, global or static variable, `typedef', or
+>> enumeration.  Identify the purpose of each in 25 words or less.
+>> 
+    struct process_start_info {
+        int count;             /* # of tokens in the start command */
+        char* tokens[32];      /* tokens of the start command */
+        char* fn_copy;         /* page of memory which contains the tokens */
+    };
+
+---- ALGORITHMS ----
+
+>> A2: Briefly describe how you implemented argument parsing.  How do
+>> you arrange for the elements of argv[] to be in the right order?
+>> How do you avoid overflowing the stack page?
+>>
+>> Argument passing is implemented by first tokenizing the argument into each
+>> individual token which we can later pass into other functions. We avoid
+>> overflow by using the esp to check the addresses and ensure we dont go over
+>> whats allowed. We arrange the elements in the correct oder by pushing our
+>> tokenized list onto the stack in reverse order than it was called. 
+
+---- RATIONALE ----
+
+>> A3: Why does Pintos implement strtok_r() but not strtok()?
+>>
+>> strtok_r is safer for threads, since it does not rely on static variables.
+
+>> A4: In Pintos, the kernel separates commands into a executable name
+>> and arguments.  In Unix-like systems, the shell does this
+>> separation.  Identify at least two advantages of the Unix approach.
+>>
+>> It allows lots of flexibility with parsing more complicated commands
+>> The shell operates in the user space so it allows for increased extensibility
+>> and convenience
+
+                 SYSTEM CALLS
+                 ============
+
+---- DATA STRUCTURES ----
+
+>> B1: Copy here the declaration of each new or changed `struct' or
+>> `struct' member, global or static variable, `typedef', or
+>> enumeration.  Identify the purpose of each in 25 words or less.
+
+>> Added the following lines into struct file:
+    struct file {
+        ...
+        int fd;
+        struct list_elem elem;
+    };
+>> Int fd acts as a file descriptor used to identify files, and list_elem
+>> allowed for the struct to be stored in a list of fds for a process.
+
+>> Global var defined in thread.c:
+    struct lock fs_lock;
+
+>> The lock used to synchronize file system operations across threads.
+
+    struct thread {
+        ...
+        int exit_status;              /* exit status of process,
+                                         returned by wait() syscall.
+
+        struct semaphore reap;        /* Signaled on reap by parent */
+        struct semaphore exited;      /* Signaled by process when exiting */
+
+        struct list children;         /* List of child processes,
+                                         which may be used by wait() */
+        struct list_elem child_elem;  /* allows this struct to be placed in a
+                                         list of a childs processes */
+
+        struct list files;            /* list of `struct file` which corelates
+                                         to file descriptors */
+        int next_fd;                  /* file descriptor to be assigned to the
+                                         next opened file */
+
+        struct file* executable;      /* The file being executed by this process
+                                         Holds the file to deny writes */
+        ...
+    };
+
+>> Declared in process.c, this struct is used to pass info to the new thread
+>> that will execute a process:
+
+    struct process_start_info {
+        struct semaphore sema; /* sema is signaled when a load() finishes or an
+                                  error occured */
+        bool success;          /* indicates if load() was successful.
+                                  Valid after `sema` is signaled */
+        int count;             /* # of tokens in the start command */
+        char* tokens[32];      /* tokens of the start command */
+        char* fn_copy;         /* page of memory which contains the tokens */
+        struct thread* child;  /* the struct thread of the process.
+                                  Valid after `sema` is signaled.
+                                  Used to keep track of children. */
+    };
+
+>> B2: Describe how file descriptors are associated with open files.
+>> Are file descriptors unique within the entire OS or just within a
+>> single process?
+
+>> File descriptors are unique within a single process. They are kept in a list to
+>> ensure uniqueness throughout the process
+
+---- ALGORITHMS ----
+
+>> B3: Describe your code for reading and writing user data from the
+>> kernel.
+
+>> We used the page-fault handler supported method as described in the pintos
+>> manual. All data is copied from the user space using the safe memory access
+>> functions before being used. This means that for the write()
+>> syscall, data was copied in 64-byte chunks which were then written. And
+>> similarly for the read() syscall data was read in 64-bytes chunks which were
+>> then written to user space.
+
+>> B4: Suppose a system call causes a full page (4,096 bytes) of data
+>> to be copied from user space into the kernel.  What is the least
+>> and the greatest possible number of inspections of the page table
+>> (e.g. calls to pagedir_get_page()) that might result?  What about
+>> for a system call that only copies 2 bytes of data?  Is there room
+>> for improvement in these numbers, and how much?
+
+>> Least: 2 for both
+>> Most: 4096 for first, 2 for second
+>> If you checked the page at every byte in an unoptimal implementation, you
+>> would get the afformentioned most values.
+
+>> B5: Briefly describe your implementation of the "wait" system call
+>> and how it interacts with process termination.
+
+`wait` waits on the `exited` semaphore of the child process. The `exited`
+semaphore is in `struct thread` and exists until the process is reaped, which is
+not until the parent complets a `wait` call on the child process or the parent
+exits. The child process signals the `exited` semaphore during process
+termination after it has declared its exit status.
+
+>> B6: Any access to user program memory at a user-specified address
+>> can fail due to a bad pointer value.  Such accesses must cause the
+>> process to be terminated.  System calls are fraught with such
+>> accesses, e.g. a "write" system call requires reading the system
+>> call number from the user stack, then each of the call's three
+>> arguments, then an arbitrary amount of user memory, and any of
+>> these can fail at any point.  This poses a design and
+>> error-handling problem: how do you best avoid obscuring the primary
+>> function of code in a morass of error-handling?  Furthermore, when
+>> an error is detected, how do you ensure that all temporarily
+>> allocated resources (locks, buffers, etc.) are freed?  In a few
+>> paragraphs, describe the strategy or strategies you adopted for
+>> managing these issues.  Give an example.
+
+An example from our project is the following macro (which uses gcc magic):
+
+    #define GETARG(off, t) ({\
+        t val;\
+        if(!get_user_buf((uint8_t*)&val, ((uint8_t*) f->esp)+off, sizeof(val)))\
+            goto page_fault;\
+        val;})
+
+This macro, when used, handles errors by executing a goto statement to handle
+the error in a place far away from the area it is used:
+
+    page_fault:
+        // printf ("Invalid address!\n");
+        thread_exit ();
+
+This makes accessing arguments from the user stack clear in their purpose:
+
+    f->eax = syscall_open(GETARG(4, const char*));
+
+while still handling errors. A function should keep track of its allocated
+resources so that when a jump to an error handler occurs, the error handler ca
+determine which resources need to be freed.
+
+---- SYNCHRONIZATION ----
+
+>> B7: The "exec" system call returns -1 if loading the new executable
+>> fails, so it cannot return before the new executable has completed
+>> loading.  How does your code ensure this?  How is the load
+>> success/failure status passed back to the thread that calls "exec"?
+
+process_execute waits on a semaphore passed to start_process. start_process
+stores if the load was successful in to a struct passed to it by
+process_execute. start_process signals the semaphore when load completes or an
+error occured so that process_execute can return the expected value.
+
+>> B8: Consider parent process P with child process C.  How do you
+>> ensure proper synchronization and avoid race conditions when P
+>> calls wait(C) before C exits?  After C exits?  How do you ensure
+>> that all resources are freed in each case?  How about when P
+>> terminates without waiting, before C exits?  After C exits?  Are
+>> there any special cases?
+
+After all resources (except the `struct thread` and stack) are released during
+process termination, the terminating thread signals its `exited` semaphore, then
+waits on its `reap` semaphore. The thread of the process doesn't actually exit,
+but rather is blocked, until the parent process 'reaps' it. This means the exit
+code is still accessible to the parent process until it chooses to reap the
+child. (processes are also preemptivly reaped when the parent exits which means
+that the child does not block when exiting.)
+
+---- RATIONALE ----
+
+>> B9: Why did you choose to implement access to user memory from the
+>> kernel in the way that you did?
+
+>> We implemented the method of modifying the page fault handler rather than
+>> checking each individual pointer which was more efficient. When a page
+>> fault is triggered we handle it in exception.c. It also reduces the need to
+>> figure out which pages need to be checked for memory not aligned to a page,
+>> resulting in (possibly) less code.
+
+>> B10: What advantages or disadvantages can you see to your design
+>> for file descriptors?
+
+>> Advantages: simple, easy to understand
+>> Disadvantages: As a linked list, it requires greater time to traverse it
+
+>> B11: The default tid_t to pid_t mapping is the identity mapping.
+>> If you changed it, what advantages are there to your approach?
+
+>> We did not change it.
+
+               SURVEY QUESTIONS
+               ================
+
+Answering these questions is optional, but it will help us improve the
+course in future quarters.  Feel free to tell us anything you
+want--these questions are just to spur your thoughts.  You may also
+choose to respond anonymously in the course evaluations at the end of
+the quarter.
+
+>> In your opinion, was this assignment, or any one of the three problems
+>> in it, too easy or too hard?  Did it take too long or too little time?
+
+>> Did you find that working on a particular part of the assignment gave
+>> you greater insight into some aspect of OS design?
+
+>> Is there some particular fact or hint we should give students in
+>> future quarters to help them solve the problems?  Conversely, did you
+>> find any of our guidance to be misleading?
+
+>> Do you have any suggestions for the TAs to more effectively assist
+>> students, either for future quarters or the remaining projects?
+
+>> Any other comments?
