@@ -108,6 +108,8 @@ struct thread
     struct list files;
     int next_fd;
 
+    struct file* executable;
+
 #endif
 
     /* Owned by thread.c. */

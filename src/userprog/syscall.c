@@ -5,18 +5,19 @@
 #include "filesys/directory.h"
 #include "filesys/file.h"
 #include "filesys/filesys.h"
-#include "filesys/inode.h"
 #include "list.h"
 #include "stdbool.h"
 #include "stddef.h"
 #include "stdio.h"
 #include "threads/interrupt.h"
 #include "threads/palloc.h"
+#include "threads/synch.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
 #include "user/syscall.h"
 #include "userprog/process.h"
 #include "devices/shutdown.h"
+#include "devices/input.h"
 
 #define USER
 #define GETARG(off, t) ({\
@@ -70,10 +71,25 @@ get_user_buf (uint8_t *dest, const uint8_t *uaddr USER, size_t len)
 }
 
 static bool
+put_user_buf (uint8_t *uaddr USER, const uint8_t *src, size_t len)
+{
+  size_t i = 0;
+  if ((void*) uaddr > PHYS_BASE
+      || len > (uintptr_t) PHYS_BASE - (uintptr_t) uaddr)
+    return false;
+  for (; i < len; i++) {
+    if (!put_user(uaddr+i, src[i]))
+      return false;
+  }
+  return true;
+}
+
+static bool
 get_user_str (char *dest, const char *uaddr USER, size_t len)
 {
   size_t i = 0;
   int b;
+  dest[len-1] = 0;
   if ((void*) uaddr > PHYS_BASE)
     return false;
   if (len > (uintptr_t) PHYS_BASE - (uintptr_t) uaddr)
@@ -123,27 +139,46 @@ static int
 syscall_write(int fd, const void *buffer USER, unsigned size)
 {
   char buf[64];
-  unsigned written;
+  unsigned written = 0;
+  struct file *file;
+  if (fd != STDOUT_FILENO) {
+    file = get_file_from_fd(fd);
+    if (file == NULL)
+      thread_exit();
+  }
   while (size > 64) {
     if (!get_user_buf((uint8_t*) buf, buffer, 64))
       thread_exit();
 
     if (fd == STDOUT_FILENO) {
       putbuf(buf, 64);
+      written += 64;
     } else {
-      struct file *file = get_file_from_fd(fd);
-      int bytes_written = file_write(file, buffer, size);
-      //return bytes_written?
+      lock_acquire(&fs_lock);
+      int chunk_written = file_write(file, buf, 64);
+      lock_release(&fs_lock);
+      written += chunk_written;
+      if (chunk_written != 64)
+        return written;
     }
 
-    written += 64;
     size -= 64;
+    buffer += 64;
   }
-  if (fd != STDOUT_FILENO)
-    return -1;
-  
-  putbuf(buffer, size);
-  return 0;
+
+  if (!get_user_buf((uint8_t*) buf, buffer, size))
+    thread_exit();
+
+  if (fd == STDOUT_FILENO) {
+    putbuf(buf, size);
+    written += size;
+  } else {
+    lock_acquire(&fs_lock);
+    unsigned chunk_written = file_write(file, buf, size);
+    lock_release(&fs_lock);
+    written += chunk_written;
+  }
+  return written;
 }
 
 static void
@@ -190,12 +225,11 @@ syscall_open (const char* filename_user USER)
   lock_acquire(&fs_lock);
   fileCur = filesys_open(filename);
   lock_release(&fs_lock);
-  if (fileCur == NULL)
+  if (fileCur == NULL) {
     return -1;
-  fileCur->fd = cur->next_fd++;
-  if (cur != NULL) {
-    list_push_back(&cur->files, &fileCur->elem);
   }
+  fileCur->fd = cur->next_fd++;
+  list_push_back(&cur->files, &fileCur->elem);
   return fileCur->fd;
 }
 
@@ -257,8 +291,43 @@ syscall_close(int fd)
 static int
 syscall_read(int fd, void *buffer USER, unsigned size)
 {
-  struct file *fileCur = get_file_from_fd(fd);
-  return file_read(fileCur, buffer, size); // def not right
+  char buf[64];
+  unsigned read = 0;
+  struct file *file;
+  if (fd != STDIN_FILENO) {
+    file = get_file_from_fd(fd);
+    if (file == NULL)
+      thread_exit();
+  } else {
+    buf[0] = input_getc();
+    put_user_buf(buffer, (uint8_t*) buf, 1);
+    return 1;
+  }
+  while (size > 64) {
+    lock_acquire(&fs_lock);
+    int chunk_read = file_read(file, buf, 64);
+    lock_release(&fs_lock);
+    read += chunk_read;
+
+    if (!put_user_buf(buffer, (uint8_t*) buf, chunk_read))
+      thread_exit();
+
+    if (chunk_read != 64)
+      return read;
+
+    size -= 64;
+    buffer += 64;
+  }
+
+  lock_acquire(&fs_lock);
+  unsigned chunk_read = file_read(file, buf, size);
+  lock_release(&fs_lock);
+  read += chunk_read;
+
+  if (!put_user_buf(buffer, (uint8_t*) buf, chunk_read))
+    thread_exit();
+
+  return read;
 }
 
 static void

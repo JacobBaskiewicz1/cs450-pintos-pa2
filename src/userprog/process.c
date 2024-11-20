@@ -176,6 +176,9 @@ process_exit (void)
         e = list_next(e);
         file_close(file);
       }
+
+      file_close(cur->executable);
+
       lock_release(&fs_lock);
 
       for (e = list_begin (&cur->children); e != list_end (&cur->children);
@@ -292,6 +295,8 @@ load (int argc, char **argv, void (**eip) (void), void **esp)
   void** pesp;
   char* process_tokens[32];
 
+  lock_acquire(&fs_lock);
+
   /* Allocate and activate page directory. */
   t->pagedir = pagedir_create ();
   if (t->pagedir == NULL) 
@@ -305,6 +310,8 @@ load (int argc, char **argv, void (**eip) (void), void **esp)
       printf ("load: %s: open failed\n", file_name);
       goto done; 
     }
+
+  file_deny_write(file);
 
   /* Read and verify executable header. */
   if (file_read (file, &ehdr, sizeof ehdr) != sizeof ehdr
@@ -429,10 +436,15 @@ load (int argc, char **argv, void (**eip) (void), void **esp)
 
  done:
   /* We arrive here whether the load is successful or not. */
-
-  // hex_dump((uintptr_t)*esp, *esp, PHYS_BASE - *esp, true);
   
-  file_close (file);
+  if (success == true) {
+    t->executable = file;
+  } else {
+    file_close(file);
+  }
+
+  lock_release(&fs_lock);
+
   return success;
 }
 
